@@ -138,3 +138,32 @@ build-aux/local-linux-build.sh
 tests/run-render-test.sh
 ```
 （`ref/` は git に含めない。テンプレートと OBS ソースの clone、ローカルの依存、ログが入っている: `ref/libobs-*.log`、`ref/plugin-build.log`、`ref/render-test.log`）
+
+## 9. CI修正バッチ（2026-12-17 08:25〜 JST）
+
+翔太さんが repo（hateniri/privacy-mosaic-spike、Public）の作成、push、CI の実行を承認済み。指示書は `CI_FIX_INSTRUCTION.md`。
+
+### 9-1. 初回 CI（run 49993746070、commit cfa7a38）
+
+| ジョブ | 結果 | 原因 |
+|---|---|---|
+| Build for Windows | 成功（1分41秒） | - |
+| Build for macOS | **失敗** | OBS 33.0.3 本体の `cmake/macos/compilerconfig.cmake:24` が `obs_macos_minimum_sdk 26.5` を要求する。ランナー macos-15（Xcode 16.1）の SDK は 15.1 で足りない: "Your macOS SDK version (15.1) is too low. The macOS 26.5 SDK (Xcode 26.5) is required to build OBS." |
+| clang-format | **失敗** | `src/mosaic-filter.c` と `tests/render-test.c` の整形が必要だった |
+| gersemi | 成功 | - |
+
+### 9-2. 修正内容
+
+1. **macOS ランナー**: `runs-on: macos-15` を `macos-26` に変え、`xcode-select` の切り替え先を `/Applications/Xcode_26.5.app/Contents/Developer` にした。根拠は次の一次情報:
+   - obs-studio 33.0.3 の `.github/workflows/build-project.yaml` が `runs-on: macos-26` で、`sudo xcode-select --switch /Applications/Xcode_26.5.app/Contents/Developer` を実行している
+   - actions/runner-images の README では、`macos-26` ラベルは macOS 26 Arm64 イメージ。そのイメージの Readme（Image Version 20261207.0551.1）に Xcode 26.5（17F42、`/Applications/Xcode_26.5.app`）と SDK macosx26.5 が載っている
+   - obs-plugintemplate の HEAD は 3e7d7ac のまま（`git ls-remote` で確認）。テンプレート側の macOS 設定は macos-15 / Xcode 16.1 で、OBS 33 には追いついていない
+   - OBS 33 向けの buildspec（33.0.3 / obs-deps 2026-10-23）は変えていない。SDK 要求を回避する設定も入れていない
+2. **clang-format**: CI と同じ 19.1.1 を `ref/venv-clang-format`（PyPI の wheel）に入れ、テンプレートの `.clang-format` で `clang-format -i` を実行した。変わったのは折り返しだけ。`--dry-run -Werror` で `src/*.c src/*.h tests/*.c` の指摘が0件になった
+3. **レビュー指摘の修正**: `mosaic_render` で、target の NULL 判定より先に幅と高さを取得していた順序を直した（NULL なら skip して return し、その後で幅と高さを取得する）。動作は変わらない
+
+### 9-3. ローカルでの再検証（dev-01）
+
+- load は 18.87 だったので、16を下回るまで待ってから実行した（15.93）
+- `build-aux/local-linux-build.sh`: 成功。警告0件（-Werror）。`privacy-mosaic-spike.so` は 56,920 バイト、sha256 `a7a11df5cf5d9e0c9de4dac7b8d5179e4517154726a8aa02b37441c6df864a93`
+- `tests/run-render-test.sh`: **RESULT: PASS（0 failures）**。`bnum_allocs` は 0、libobs のログは50行でエラー0行

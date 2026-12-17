@@ -232,8 +232,7 @@ static long diff_outside(const uint8_t *img, const uint8_t *ref, const struct re
 }
 
 /* max channel spread inside any single mosaic cell, and count of pixels in r differing from ref */
-static void inspect_inside(const uint8_t *img, const uint8_t *ref, const struct rect *r, int *max_spread,
-			   long *changed)
+static void inspect_inside(const uint8_t *img, const uint8_t *ref, const struct rect *r, int *max_spread, long *changed)
 {
 	*max_spread = 0;
 	*changed = 0;
@@ -443,8 +442,7 @@ int main(int argc, char **argv)
 	CHECK(leaks == 0, "T7 bnum_allocs after obs_shutdown = %ld", leaks);
 	XCloseDisplay(dpy);
 
-	printf("libobs log lines: %d (errors: %d, lines mentioning leak: %d)\n", log_lines, log_errors,
-	       log_leak_lines);
+	printf("libobs log lines: %d (errors: %d, lines mentioning leak: %d)\n", log_lines, log_errors, log_leak_lines);
 	printf("RESULT: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
 	return failures ? 1 : 0;
 }

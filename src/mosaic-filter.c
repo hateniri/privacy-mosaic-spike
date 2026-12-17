@@ -99,8 +99,8 @@ static void mosaic_update(void *data, obs_data_t *settings)
 
 	if (f->update_log_count < MAX_UPDATE_LOGS_PER_INSTANCE) {
 		f->update_log_count++;
-		obs_log(LOG_INFO, "'%s' settings: rect=(%ld,%ld %ldx%ld) cell=%ld",
-			obs_source_get_name(f->context), x, y, w, h, cell);
+		obs_log(LOG_INFO, "'%s' settings: rect=(%ld,%ld %ldx%ld) cell=%ld", obs_source_get_name(f->context), x,
+			y, w, h, cell);
 		if (f->update_log_count == MAX_UPDATE_LOGS_PER_INSTANCE)
 			obs_log(LOG_INFO, "'%s' further settings logs suppressed (limit %d)",
 				obs_source_get_name(f->context), MAX_UPDATE_LOGS_PER_INSTANCE);
@@ -172,10 +172,15 @@ static void mosaic_render(void *data, gs_effect_t *effect)
 	struct mosaic_filter *f = data;
 
 	obs_source_t *target = obs_filter_get_target(f->context);
+	if (!target) {
+		obs_source_skip_video_filter(f->context);
+		return;
+	}
+
 	const uint32_t tw = obs_source_get_width(target);
 	const uint32_t th = obs_source_get_height(target);
 
-	if (!target || tw == 0 || th == 0) {
+	if (tw == 0 || th == 0) {
 		obs_source_skip_video_filter(f->context);
 		return;
 	}
@@ -196,8 +201,7 @@ static void mosaic_render(void *data, gs_effect_t *effect)
 		obs_source_get_color_space(target, OBS_COUNTOF(supported_spaces), supported_spaces);
 	const enum gs_color_format format = gs_get_format_from_space(space);
 
-	if (!obs_source_process_filter_begin_with_color_space(f->context, format, space,
-							      OBS_ALLOW_DIRECT_RENDERING)) {
+	if (!obs_source_process_filter_begin_with_color_space(f->context, format, space, OBS_ALLOW_DIRECT_RENDERING)) {
 		if (!f->render_error_logged) {
 			f->render_error_logged = true;
 			obs_log(LOG_WARNING, "'%s' process_filter_begin failed (logged once)",
@@ -245,8 +249,7 @@ static void mosaic_defaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, S_CELL, 24);
 }
 
-static enum gs_color_space mosaic_get_color_space(void *data, size_t count,
-						  const enum gs_color_space *preferred_spaces)
+static enum gs_color_space mosaic_get_color_space(void *data, size_t count, const enum gs_color_space *preferred_spaces)
 {
 	UNUSED_PARAMETER(count);
 	UNUSED_PARAMETER(preferred_spaces);
