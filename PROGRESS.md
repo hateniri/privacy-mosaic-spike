@@ -189,3 +189,78 @@ tests/run-render-test.sh
 - 受け入れ基準4（macOS 実機の OBS 33 での検証）は未達のまま。次フェーズ。
 - 残っている注意点: actions/checkout@v4 など、Node.js 20 を対象にしたアクションの非推奨警告（テンプレート由来。今は Node 24 で強制実行されている）。macOS arm64 ランナーは混雑していて、待ち時間が長くなることがある。
 - この記録だけのコミットは `[skip ci]` 付きで push する（コードに変更がなく、混雑している macOS ランナーを無駄に使わないため）。
+
+## 10. macOS 実機検証バッチ（2026-12-17 20:17〜20:25 JST）
+
+指示: `MAC_VERIFY_INSTRUCTION.md`。受け入れ基準4（macOS 実機の OBS 33 で、認識・適用・プロパティ変更・解除・終了までクラッシュやリーク警告なしに通ること。実画面スクショ付き）。**結果: 達成。** 6章・7章の「基準4は未達」はこの章で置き換える。
+
+### 10-1. 環境（実測）
+
+| 項目 | 値 |
+|---|---|
+| 実機 | オフィスの Mac（Apple M5 Max、arm64）。dev-01 から ssh で操作 |
+| macOS | 27.0（Build 26A428）。OBS ログの `OS Version` と obs-websocket の `platformDescription` が一致 |
+| 検証用 OBS | **33.0.3**（ログ `OBS 33.0.3 (mac)`、websocket `GetVersion` の `obsVersion`）。Qt 6.11.1、OpenGL 4.1 Metal、obs-websocket 5.7.6 |
+| 入手元 | obsproject.com のダウンロードページにあるリンク `https://cdn-fastly.obsproject.com/downloads/obs-studio-33.0.3-macos-apple.dmg`（209,590,030 B）。sha256 `92212873…d0c8` は GitHub リリース 33.0.3 の asset digest と一致した。`spctl` の判定は `accepted / Notarized Developer ID / Wizards of OBS LLC (2MMRE5MTB8)` |
+| 配置先 | `~/Applications/OBS33.app`（**残してある**）。既存の `/Applications/OBS.app`（32.1.2）には触れていない |
+| プラグイン | CI run 50010307301 の成果物 `privacy-mosaic-spike-0.1.0-macos-universal.pkg`（sha256 `7c4a577d…de0f`）。`installer -pkg … -target CurrentUserHomeDirectory` で、sudo なしで `~/Library/Application Support/obs-studio/plugins/privacy-mosaic-spike.plugin` に入った。`lipo -archs` は `x86_64 arm64`（Universal を確認）。署名は adhoc |
+| Gatekeeper | scp で転送したので隔離属性（quarantine）は付かず、`xattr` の解除などの対処は**不要**だった。ブラウザでダウンロードすると隔離属性が付くので、利用者向けには別途確認が必要（署名・公証は次フェーズ） |
+
+### 10-2. 原状復帰のための準備
+
+- 検証前に `~/Library/Application Support/obs-studio` を `~/obs33-verify/obs-studio-config-backup-20261217-201807.tgz` に固めた（18ファイル、400KB）。
+- obs-websocket は既存の設定では無効だった。検証の間だけ有効にし、一時パスワードを使った（パスワードはどこにも記録していない）。接続は ssh のポートフォワード経由。
+- テスト素材は自前の合成テストカードだけを使った（`tests/mac-verify/make_testcard.py`。カラーバー、チェッカー、ストライプ、グラデーション、文字）。人物や顧客の素材は使っていない。テストカードは `/Users/Shared/privacy-mosaic-test/` に置いた（画面にホームディレクトリのパスが写らないようにするため）。
+
+### 10-3. 自動操作（obs-websocket v5、`tests/mac-verify/obs_verify.py`）
+
+GUI の自動操作と osascript は使っていない。ターミナルウィンドウも開いていない。配信、録画、仮想カメラ、画面共有も開始していない。
+
+1. 新しいシーンコレクション `PrivacyMosaicVerify-<epoch>` を作り、シーン `MosaicTest` に `image_source`（テストカード）を置いた。
+2. 実画面スクショ用に、別シーン `WindowCapScene` に macOS 画面キャプチャのソースを**ウィンドウモード（OBS 33 のメインウィンドウだけ）**で置いた。デスクトップ全体は撮っていない。このソースは表示中でないと取得できない（非表示のままだと真っ黒になることを確認した）。そこでスタジオモードを使い、プレビューに `MosaicTest`、プログラムに `WindowCapScene` を出した（ローカル表示だけ）。
+3. フィルタの追加、プロパティの変更、無効化、削除を順に行い、各段階で `GetSourceScreenshot` を取った。シーンの描画結果（1920x1080）と、OBS ウィンドウの実画面（2560x1802）の両方を撮った。
+
+### 10-4. 確認項目の結果
+
+| 項目 | 結果 | 根拠 |
+|---|---|---|
+| (a) 起動とプラグインの認識 | **OK** | ログ `[privacy-mosaic-spike] plugin loaded (version 0.1.0, built against libobs 33.0.3)`、`Loaded Modules: privacy-mosaic-spike`。`GetSourceFilterKindList` に `privacy_mosaic_spike_filter` がある |
+| (b) 適用で矩形モザイクが出る | **OK** | rect=(560,160 640x360)、cell=32。変化した範囲の bbox は `[560,160,1200,520]` で、矩形とぴったり一致。矩形の外側の差分は最大 0（素通しになっている） |
+| (c) プロパティの変更がすぐ反映される | **OK** | rect=(200,560 800x240)、cell=12 に変更すると bbox は `[200,560,1000,800]` で外側の差分は 0、内側は 100% の画素が変化した。続けて cell=64 に変更しても反映された。設定してから描画が変わるまで、どの変更も **約0.1〜0.25秒**。これはスクショの往復時間を含んだ上限値 |
+| (d) 解除で元に戻る | **OK** | 無効化と削除のあと、適用前との差分は閾値2で bbox なし（画素単位で一致） |
+| (e) 終了までクラッシュなし、リーク警告とエラーなし | **OK** | SIGTERM で正常に終了した（2秒）。ログには `==== Shutting down`、`Freeing OBS context data`、`Number of memory leaks: 0` がある。`~/Library/Logs/DiagnosticReports` に OBS のクラッシュレポートはない |
+
+ログの件数（OBS 33 の1回の起動、全386行。`2026-12-17 20-20-20.txt`）:
+- `[privacy-mosaic-spike]` の行: 22件。内訳は、plugin loaded と unloaded が各1、filter created と destroyed が各4、settings が12。
+  - created と destroyed が4回ずつなのは、同じ起動の中で検証スクリプトを4回流したため。1回目はウィンドウキャプチャの調査、2回目はウィンドウ名の照合の修正、3回目と4回目は本番で、4回目のテストカードは `/Users/Shared` に置いた。生成と破棄の数は一致している。
+  - settings は1インスタンスあたり3回で、上限の8回に達していない。
+- `error`（大文字小文字を区別しない）: **0件**。`warning` も **0件**。`leak` は `Number of memory leaks: 0` の1件だけ。
+- `Failed` が5件あった。すべて OBS 同梱のハードウェア用モジュールで、AJA と DeckLink はデバイスがないため初期化されず、decklink-captions と decklink-output-ui は en-US 訳がないため。本プラグインとは関係ない。
+
+### 10-5. スクリーンショット（`docs/evidence/`）
+
+| ファイル | 内容 |
+|---|---|
+| `mac-01-before.png` / `mac-01w-before-window.png` | 適用前（描画結果 / OBS ウィンドウの実画面） |
+| `mac-02-applied.png` / `mac-02w-applied-window.png` | 適用後（文字の中央部がモザイクになる） |
+| `mac-03-props-changed.png` / `mac-03w-props-changed-window.png` | プロパティ変更後（位置・大きさ・粗さを変えた） |
+| `mac-04-cell64.png` | 粗さを 64 に変更したあと |
+| `mac-05-disabled.png` / `mac-06-removed.png` / `mac-06w-removed-window.png` | 無効化したあと / 削除したあと（適用前と一致） |
+| `mac-obs33-verify-result.json` | 検証スクリプトの出力（数値の根拠） |
+
+`*w-*-window.png` は、OBS 33 自身の画面キャプチャ（ScreenCaptureKit）で撮った OBS メインウィンドウの実際の表示。ssh からの `screencapture` は、画面収録の権限がないため失敗した（`could not create image from display`）。OBS には以前から画面収録の権限があったので（ログの `Permission for screen capture granted`）、この方法にした。ほかのアプリやデスクトップは写っていない。
+
+### 10-6. 原状復帰（実施済み）
+
+- テスト後の設定フォルダを退避してから、バックアップを展開して元の状態に戻した（18ファイル、`plugins/` なし、websocket は `server_enabled: false`）。テスト後の設定フォルダは一時パスワードを含むので削除した。
+- プラグインは設定フォルダごと消え、pkg のレシートも `pkgutil --volume ~ --forget` で消した（`--pkgs` で0件）。`/Users/Shared/privacy-mosaic-test/` も削除した。
+- 既存の OBS 32.1.2（`/Applications/OBS.app`）を起動して確認した。ログは `OBS 32.1.2 (mac)` で、本プラグインは読み込まれず、4455番ポートでの待ち受けもない。SIGTERM で終了し、`Number of memory leaks: 0`。この確認でログが1件増えている（`2026-12-17 20-24-06.txt`）。
+- Mac に残してあるもの:
+  - `~/Applications/OBS33.app`（OBS 33.0.3。再検証用）
+  - `~/obs33-verify/`（dmg、設定のバックアップ、CI の pkg、テストカード、`logs-before.txt`）
+  - 不要なら両方とも削除してよい。
+
+### 10-7. 気づいた点（次フェーズへ）
+
+- pkg のパッケージ識別子が `'com.example.privacy-mosaic-spike'` で、**シングルクォートが文字として含まれていた**。テンプレートの macOS パッケージ生成で、buildspec の値がそのまま埋め込まれているらしい。bundleId を決めるとき（判断待ち）に合わせて確認する。
+- 利用者がブラウザでダウンロードすると隔離属性が付くので、未署名 pkg のときの挙動はこのバッチでは確かめていない。署名・公証のフェーズで扱う。

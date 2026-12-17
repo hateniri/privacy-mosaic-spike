@@ -1,0 +1,75 @@
+{
+ "obsWebSocketVersion": "5.7.6",
+ "obsVersion": "33.0.3",
+ "platform": "macos",
+ "platformDescription": "macOS 27.0",
+ "a_filter_kind_registered": true,
+ "original_collection": "PrivacyMosaicVerify",
+ "window_capture": "[OBS Studio] OBS 33.0.3 - プロファイル: 無題 - シーン: PrivacyMosaicVerify-1797506594",
+ "window_candidates": [
+  "[OBS Studio] OBS 33.0.3 - プロファイル: 無題 - シーン: PrivacyMosaicVerify-1797506594"
+ ],
+ "b_applied": {
+  "settings": {
+   "rect_x": 560,
+   "rect_y": 160,
+   "rect_w": 640,
+   "rect_h": 360,
+   "cell_size": 32
+  },
+  "first_change_ms": 116,
+  "diff_bbox": [
+   560,
+   160,
+   1200,
+   520
+  ],
+  "inside_changed_frac_and_outside_maxdiff": [
+   0.3773,
+   0
+  ]
+ },
+ "c_props_changed": {
+  "settings": {
+   "rect_x": 200,
+   "rect_y": 560,
+   "rect_w": 800,
+   "rect_h": 240,
+   "cell_size": 12
+  },
+  "first_change_ms": 222,
+  "diff_vs_before_bbox": [
+   200,
+   560,
+   1000,
+   800
+  ],
+  "inside_changed_frac_and_outside_maxdiff": [
+   1.0,
+   0
+  ]
+ },
+ "c_cell_changed": {
+  "settings": {
+   "rect_x": 200,
+   "rect_y": 560,
+   "rect_w": 800,
+   "rect_h": 240,
+   "cell_size": 64
+  },
+  "first_change_ms": 206,
+  "diff_vs_before_bbox": [
+   200,
+   560,
+   1000,
+   800
+  ]
+ },
+ "d_disabled": {
+  "first_change_ms": 150,
+  "diff_vs_before_bbox": null
+ },
+ "d_removed": {
+  "diff_vs_before_bbox": null
+ }
+}
