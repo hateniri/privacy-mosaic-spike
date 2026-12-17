@@ -264,3 +264,89 @@ GUI の自動操作と osascript は使っていない。ターミナルウィ�
 
 - pkg のパッケージ識別子が `'com.example.privacy-mosaic-spike'` で、**シングルクォートが文字として含まれていた**。テンプレートの macOS パッケージ生成で、buildspec の値がそのまま埋め込まれているらしい。bundleId を決めるとき（判断待ち）に合わせて確認する。
 - 利用者がブラウザでダウンロードすると隔離属性が付くので、未署名 pkg のときの挙動はこのバッチでは確かめていない。署名・公証のフェーズで扱う。
+
+## 11. 署名・公証バッチ（2026-12-17 20:55〜 JST）
+
+指示: `SIGNING_INSTRUCTION.md`。**結果: Developer ID 証明書を ASC API で発行できなかったため、指示どおり署名・公証の手前で止めた。** bundle ID の変更と、署名・公証スクリプトの準備までは済ませた。
+
+### 11-1. 既存アクセスの棚卸し（実測、Mac 上）
+
+- Xcode 27.2（27B52）、notarytool 1.1.4。
+- `zen-signing.keychain-db` にある署名用 ID は2件: `Apple Development: Created via API (36Z2ZYJR7S)`、`Apple Distribution: SHOTA IMAI (H5BSFWFR7K)`。Developer ID はない。
+- ASC API（key 36Z2ZYJR7S。issuer は既存スクリプトから読み込み、表示していない）で `GET /v1/certificates` を叩いた結果は6件。内訳は DEVELOPMENT 4件と DISTRIBUTION 2件（期限 2027-11-20〜27）で、Developer ID はない。
+- Xcode にはサインイン中の Apple ID がない（`DVTDeveloperAccountManagerAppleIDLists` の中身は空）。
+- notarytool の API キー認証は**通る**（`notarytool history` が `No submission history.` を返した。認証エラーではない）。
+
+### 11-2. ASC API での証明書発行の試行（エラー原文）
+
+CSR は Mac 上で作った鍵（`~/Library/Scripts/zen-signing/devid-app.key`、権限600）から作った。既存の `make-cert.sh` / `asc_create_cert.py` の経路を使った。
+
+| certificateType | 結果 |
+|---|---|
+| `DEVELOPER_ID_APPLICATION_G2` | `HTTP 403 FORBIDDEN_ERROR "This request is forbidden for security reasons" / detail "This operation can only be performed by the Account Holder."` |
+| `DEVELOPER_ID_APPLICATION` | `HTTP 403 FORBIDDEN_ERROR / "This operation can only be performed by the Account Holder."` |
+| `DEVELOPER_ID_INSTALLER` | `HTTP 409 ENTITY_ERROR.ATTRIBUTE.TYPE "'DEVELOPER_ID_INSTALLER' is not a valid value for the attribute 'certificateType'."`。ASC API の列挙値に Developer ID Installer がない |
+| `MAC_INSTALLER_DISTRIBUTION` | 発行**できてしまった**（id 5859Z77W6G）。これは App Store 用のインストーラ証明書で、Developer ID とは別物。試行の結果として作られたもので、不要なため**直後に revoke した**（HTTP 204。一覧は6件に戻った）。証明書ファイルは保存していない |
+
+結論: API キーは Account Holder として扱われないので、Developer ID Application は API では発行できない。Developer ID Installer は API の対象外。どちらも本人（Account Holder）の手作業が必要。
+
+### 11-3. 本人の手作業として必要な最小手順
+
+準備済み: CSR 2つを Mac の `~/Desktop/DeveloperID-CSR/` に置いた（`devid-app.csr`、`devid-inst.csr`）。秘密鍵は Mac の `~/Library/Scripts/zen-signing/devid-{app,inst}.key` にあり、外へ出していない。
+
+1. Account Holder の Apple ID で https://developer.apple.com/account/resources/certificates/add を開く。
+2. **Developer ID Application** を選び、Profile Type は G2 Sub-CA を選ぶ。`devid-app.csr` をアップロードし、`developerID_application.cer` を Mac の `~/Downloads` に保存する。
+3. もう一度 + から **Developer ID Installer** を選ぶ（G2 Sub-CA）。`devid-inst.csr` をアップロードし、`developerID_installer.cer` を `~/Downloads` に保存する。
+4. 完了を伝えてもらえば、その後（キーチェーンへの取り込み、署名、公証、staple、検証、実機確認）はこちらで続ける。
+
+### 11-4. bundle ID と pkg 識別子の修正
+
+- `buildspec.json` の `platformConfig.macos.bundleId` を `jp.co.datavault.privacy-mosaic` にした。
+- テンプレートの `cmake/macos/resources/create-package.cmake.in` は、`pkgbuild --identifier '@MACOS_BUNDLEID@'` のようにシングルクォートで囲んでいた。CMake の `execute_process` はシングルクォートを外さないので、識別子にクォートがそのまま入り、distribution の `pkg-ref id` とも一致していなかった（10-7 の指摘）。ダブルクォートに直した（`--version` も同じ）。
+- 署名・公証のスクリプト `build-aux/macos-sign-notarize.sh` を用意した。流れは、CI の pkg を展開し、plugin に Developer ID Application で署名（hardened runtime、timestamp）、pkg を作り直して Developer ID Installer で署名、notarytool で公証、staple、検証。秘密情報は引数・環境変数・ファイルパスで受け取り、表示しない。
+
+### 11-5. CI（run 50047629870、commit f7ac89f）— 全ジョブ成功
+
+| ジョブ | 結果 | 所要時間 |
+|---|---|---|
+| clang-format | success | 19秒 |
+| gersemi | success | 4秒 |
+| Check GitHub Event Data | success | 4秒 |
+| Build for Windows | success | 1分42秒 |
+| Build for macOS | success（キュー待ち約5分、1回目で成功） | 3分31秒 |
+| Create Release | skipped（タグなし） | - |
+
+成果物（`ref/ci-artifacts-50047629870/`）:
+- `privacy-mosaic-spike-0.1.0-macos-universal-f7ac89ff1`: `.pkg` 16,549 B
+- `privacy-mosaic-spike-0.1.0-windows-x64-f7ac89ff1`: `.zip` 105,571 B
+
+Mac での確認:
+- pkg の `PackageInfo` が `identifier="jp.co.datavault.privacy-mosaic"` になり、distribution の `pkg-ref id` と一致した。クォートの混入も直った。
+- plugin の `CFBundleIdentifier` は `jp.co.datavault.privacy-mosaic`。
+
+### 11-6. 署名スクリプトの事前確認（DRY_RUN、Mac 上）
+
+`DRY_RUN=1 PKG_ID=jp.co.datavault.privacy-mosaic build-aux/macos-sign-notarize.sh <CIのpkg> dryrun` を実行した。ad-hoc 署名、署名なしの pkg、公証なしで、展開と再構築までの流れを確かめた。
+- 結果: plugin は `flags=0x10002(adhoc,runtime)`、`codesign --verify --deep --strict` は `valid on disk / satisfies its Designated Requirement`。
+- 再構築した pkg（16,220 B）も identifier と pkg-ref が `jp.co.datavault.privacy-mosaic` で、`lipo` は `x86_64 arm64`。
+- pkgbuild が `write: Permission denied` を4行出すが、pkg は正常に作られている。証明書が届いたら本番の実行時に原因を確認する。
+
+### 11-7. 置き場所（Mac 側）
+
+| 場所 | 内容 |
+|---|---|
+| `~/obs33-verify/signing/unsigned-f7ac89f/` | CI の未署名 pkg |
+| `~/obs33-verify/signing/scripts/macos-sign-notarize.sh` | 署名・公証スクリプト（repo の `build-aux/` と同じもの） |
+| `~/obs33-verify/signing/dryrun/` | DRY_RUN の出力。配布用ではない |
+| `~/Desktop/DeveloperID-CSR/` | 本人がアップロードする CSR |
+
+署名済みの成果物はまだない。repo には成果物を入れていない。
+
+### 11-8. 状態
+
+- 受け入れ基準のうち、Developer ID 署名・公証・staple は**未達**。本人の手作業（11-3）待ち。
+- 証明書が届いたあとの残り作業:
+  1. `finish-import.sh devid-app` / `devid-inst` 相当で zen-signing キーチェーンに取り込む。Installer 側は `.cer` のファイル名を合わせる。
+  2. `macos-sign-notarize.sh` を本番モードで実行する。
+  3. 検証する（`codesign --verify --deep --strict`、`spctl --assess`、`stapler validate`）。
+  4. OBS 33.0.3 で読み込みを短く確認し、原状復帰する。
