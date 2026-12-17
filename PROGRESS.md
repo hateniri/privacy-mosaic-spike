@@ -1,0 +1,140 @@
+# PROGRESS — プライバシーモザイクフィルタ最小スパイク
+
+担当: Claude Code（dev-01）、2026-12-17 01:55〜02:06 JST。Codex が使用上限に達したため、翔太さんの指示で担当を切り替えた。
+この記録は実装セッションでの実測と自己確認であり、**独立レビューではない**（独立レビューは別のセッションで行う）。
+外部への送信: **なし**（GitHub repoの作成、push、リリース、フォーラムへの投稿はしていない）。ネットワークは読み取りだけ使った: テンプレートと OBS 33.0.3 の `git clone`、GitHub archive の取得（ハッシュ計算のため）、obs-deps URL への HEAD 確認、Ubuntu アーカイブからの `apt-get download`。
+
+## 0. 環境とゲート
+
+| 項目 | 実測 |
+|---|---|
+| ホスト | dev-01、Ubuntu 26.04.1 LTS、8コア、メモリ 61GiB |
+| load（開始時） | 12.05 / 11.16 / 12.67（16以下なので開始） |
+| load（ビルド中の最大） | 10.95（libobsビルド直後）。16は一度も超えていない |
+| load（終了時） | 8.43 / 9.16 / 10.93 |
+| ツールチェーン | gcc 15.2.0、cmake 4.2.3、ninja、Xvfb |
+| TMPDIR | /tank/userdata/codex-tmp。生成物はすべて /tank 配下（`ref/` 165MiB、`build_x86_64/` 762KiB） |
+| 並列度 | libobs は `-j3`、プラグインは `-j2`（負荷を抑えるため） |
+
+## 1. テンプレートの一次確認（やること1）
+
+- `git clone --depth 1 https://github.com/obsproject/obs-plugintemplate` → HEAD `3e7d7ac3b5342cd7d9b88890b9c70b472d1520fc`（2025-12-09、"Fix typo of Visual Studio in README"）。
+- テンプレートの既定の `buildspec.json` は **OBS 31.1.1 / obs-deps 2025-07-11** で、33系ではない。
+- OBS の最新安定タグは `git ls-remote` で確認して **33.0.3**（このほかに 33.1.0-beta1 がある）。`git clone --branch 33.0.3` → `f2aa9ce69caa…`（2026-11-21）、`libobs/obs-config.h` が `LIBOBS_API 33.0.3`。
+- OBS 33.0.3 の依存バージョンは `CMakePresets.json` の vendor.dependencies に書かれていた（旧来の `buildspec.json` は obs-studio 本体にはもう無い）。prebuilt / qt6 は **2026-10-23** で、ハッシュのキーは `macos-universal`（テンプレート側のキーは `macos`。キー名は違うがファイル名は同じになる）。
+- `buildspec.json` を更新した内容:
+  - obs-studio 33.0.3: `33.0.3.tar.gz` の sha256 `b0eff217…4659`、`33.0.3.zip` の sha256 `85a9d6d3…dce7`（実際にダウンロードして計算した。それぞれ 16,258,068 / 18,897,886 バイト）
+  - prebuilt / qt6 2026-10-23: OBS 33.0.3 の CMakePresets.json に書かれたハッシュをそのまま使った。`macos-deps-2026-10-23-universal.tar.xz` などの4ファイルは、URL に HEAD を送って 200 が返ることを確認した（中身のダウンロードとハッシュの照合は CI で行う）
+  - name `privacy-mosaic-spike`、displayName `Privacy Mosaic Filter (spike)`、version 0.1.0、bundleId `com.example.privacy-mosaic-spike`（仮）、author/website/email は仮の値（判断待ち）
+- 配置パスはテンプレートの実装から確認した（古い記事は参照していない）:
+  - macOS: `.pkg` は `~/Library/Application Support/obs-studio/plugins/<name>.plugin`（`create-package.cmake.in` と `distribution.in` の `enable_currentUserHome=true`）
+  - Windows: ZIP の中身は `<name>/bin/64bit/<name>.dll` と `<name>/data/`（`cmake/windows/helpers.cmake`）。展開先は `%ProgramData%\obs-studio\plugins\`
+  - Linux: `lib/x86_64-linux-gnu/obs-plugins/<name>.so` と `share/obs/obs-plugins/<name>/`
+
+## 2. 実装（やること2・3・6）
+
+| ファイル | 内容 |
+|---|---|
+| `src/mosaic-filter.c` / `.h` | `OBS_SOURCE_TYPE_FILTER`（id `privacy_mosaic_spike_filter`、flags `OBS_SOURCE_VIDEO \| OBS_SOURCE_SRGB`）。プロパティは X/Y/幅/高さ（0〜16384）と粗さ（2〜512、既定24）。`update()` で値を atomic に保存し、`video_render()` で毎フレーム読む。矩形はソースのサイズに切り詰め、空なら `obs_source_skip_video_filter`。色空間は SRGB / SRGB_16F / 709_EXTENDED に対応 |
+| `data/mosaic.effect` | 矩形の外は `Sample(uv)` をそのまま返す。矩形の中は、矩形の原点を基準にセルへ分け、矩形の境界で切ったセル内の4×4点（バイリニア補間）の平均を返す |
+| `src/plugin-main.c` | 登録と、ロード／アンロードのログ |
+| `data/locale/en-US.ini`, `ja-JP.ini` | 表示名「Privacy Mosaic (spike)」／「プライバシーモザイク（スパイク）」。「OBS」は含まない |
+
+- CPU への書き戻しがないことの確認: `.so` が import しているシンボルを `nm -D --undefined-only` で全件確認した。`gs_stage*`、`gs_stagesurface_map`、`gs_texture_map` は**無い**。使っている gs_* は `gs_effect_*`、`gs_blend_*` だけ。
+- 入れていないもの: AI顔認識、外部通信（socket/HTTP系のシンボルは無い）、Qt（`ENABLE_QT=OFF`）、課金、自動更新、秘密情報。
+- ログ: すべて `obs_log`（テンプレートの blogva ラッパ）経由で出す。設定のログは1インスタンスあたり8行までで、超えたら抑止の通知を1行出す。render のエラーは1インスタンスにつき1回だけ。フレームごとのログは無い。プラグインがファイルを作ることは無い（OBS 本体のログファイルの世代管理は OBS 側が行う）。
+
+## 3. Linux ビルド（やること7）
+
+### 3-1. libobs 33.0.3 のローカルビルド（プラグインのリンク先）
+
+システムに libobs-dev が無かった（apt 候補は 32.1.0 で33系ではないので不採用）。**apt install はせず**、33.0.3 をソースからビルドした。
+
+| ステップ | コマンド | 結果 |
+|---|---|---|
+| 不足ヘッダの確認 | `pkg-config` と `/usr/include` の確認 | 不足: FFmpeg 開発ヘッダ、jansson、uthash、SIMDe、pulse、xcb-xinput |
+| ヘッダの取得 | `apt-get download libav{codec,format,util}-dev libsw{scale,resample}-dev libjansson-dev uthash-dev libsimde-dev` → `dpkg -x` で `ref/localdeps/root` に展開。`.so` のシンボリックリンクはシステムのランタイム（同じ 8.0.1-3ubuntu2）に張り直し、`.pc` の prefix を書き換えた | 成功 |
+| 構成 1回目 | `cmake -S . -B build_libobs -G Ninja … -DENABLE_PLUGINS=OFF -DENABLE_FRONTEND=OFF -DENABLE_SCRIPTING=OFF -DENABLE_PULSEAUDIO=OFF -DENABLE_WAYLAND=OFF` | **失敗**: `Could not find a package configuration file provided by "ECM"`（cmake/linux/ecmconfig.cmake:5） |
+| 対処 | `apt-get download extra-cmake-modules` → 展開して `-DECM_DIR` を指定（`build-aux/configure-libobs.sh`） | 構成に成功（XCB_XINPUT は任意依存なので見つからなくてよい） |
+| ビルド | `cmake --build build_libobs --target libobs -j3` | 成功。31.7秒（real）、警告1件（OBS 本体の `util/buffered-file-serializer.c:167` の -Wmaybe-uninitialized） |
+| インストール | `cmake --install build_libobs --component Development` | libobs のヘッダ、`libobsConfig.cmake`、`libobs.so.30`（5,967,712 バイト）は入った。終了コードは 1: 未ビルドの obs-frontend-api のファイルが無いためのエラー（本プラグインは frontend-api を使わないので影響なし） |
+| libobs-opengl | `cmake --build build_libobs --target libobs-opengl -j3` | 成功。7.4秒、1,418,896 バイト（テスト用） |
+
+### 3-2. プラグインのビルド
+
+コマンド: `build-aux/local-linux-build.sh`（テンプレートの `ubuntu-x86_64` プリセット + `-DCMAKE_COMPILE_WARNING_AS_ERROR=ON` + `CMAKE_PREFIX_PATH=ref/libobs-33.0.3-prefix`）
+
+| 項目 | 実測 |
+|---|---|
+| 結果 | **成功**（configure + build + install、3.4秒） |
+| コンパイラの警告 | **0件**（`-Werror` 付き。テンプレートの警告セット -Wextra ほか） |
+| CMake の警告 | 0件 |
+| 成果物 | `build_x86_64/privacy-mosaic-spike.so` **57,056 バイト**（デバッグ情報付き。strip 後は 23,360 バイト） |
+| sha256 | `7fa23dac002d4a2be8746a83a696c2e04d9b30df926b3437f61631deb4c4a073` |
+| インストール先（検証用 prefix） | `build_x86_64/install/lib/x86_64-linux-gnu/obs-plugins/privacy-mosaic-spike.so`、`build_x86_64/install/share/obs/obs-plugins/privacy-mosaic-spike/{mosaic.effect,locale/*.ini}` |
+| 動的依存 | `libobs.so.30`、`libc.so.6` だけ |
+| 前提とした libobs | 33.0.3（ビルド時のヘッダ API 33.0.3。ロード時のログ `built against libobs 33.0.3`） |
+
+## 4. ヘッドレスのレンダーテスト（実際に GPU パスを通した確認）
+
+コマンド: `tests/run-render-test.sh`（`tests/render-test.c` を libobs にリンクし、`xvfb-run` で libobs-opengl（EGL/X11、Mesa llvmpipe）を起動する。ビルドしたプラグインを `obs_open_module` でロードし、合成テストパターン 320×180 にフィルタを掛け、texrender に描いてから**テスト側だけで** stagesurface で読み戻して検査する）
+
+最終結果: **RESULT: PASS（0 failures）**、libobs のログ 50行、エラー0行、leak の行0行、120秒のタイムアウト付き。
+
+| # | 検査 | 実測 |
+|---|---|---|
+| T1 | モジュールのロード、id の登録 | PASS（open rc=0、表示名 'Privacy Mosaic (spike)'） |
+| T2 | 矩形の外が元の画像とビット単位で一致 | PASS（diff=0 px） |
+| T3 | 矩形の中のセルが均一で、元の画像と違う | PASS（セル内の最大差 0、10800/10800 px が変化） |
+| T4 | プロパティ変更が次の tick で反映される | PASS（rect2 は端数サイズ 101×77、cell 24。7777/7777 px が変化。旧矩形の領域は元に戻った: diff=0） |
+| T4 | ソースからはみ出す矩形の切り詰め | PASS（280,150 500×500 → 40×30 に切り詰め、1200/1200 px が変化、外側 diff=0） |
+| T5 | フィルタ無効時に元の画像と一致 | PASS |
+| T6 | 幅0の矩形で素通し | PASS |
+| ログ | 200回更新したときのログ行数 | PASS（増えたのは5行。インスタンス全体で settings 8行 + 抑止の通知1行） |
+| T7 | `obs_shutdown()` 後の `bnum_allocs()` | **0**（bmem のリークなし） |
+| 参考 | 描画 + テスト側の読み戻し、60回の平均 | 4.6〜6.0 ms/回（llvmpipe のソフトウェアGL。実GPUの性能を表す値ではない） |
+
+証跡の画像（Xvfb 上の libobs の描画結果で、**OBS の実画面ではない**）: `docs/evidence/reference.png`（フィルタなし）、`docs/evidence/mosaic-rect1.png`（rect 40,30 120×90、cell 16。2倍に拡大）。
+
+テストの試行の記録（失敗理由を後から追えるように残す）:
+1. 1回目: `os_dlopen(libobs-opengl->libobs-opengl.so): cannot open shared object file` → rundir には `.so.30` しか無かった。`LD_LIBRARY_PATH` にビルドディレクトリを追加して解決。
+2. 2回目: T4/T6 の8項目が FAIL。原因: libobs は `OBS_SOURCE_VIDEO` を持つソースの `update()` を次の `obs_source_video_tick` まで遅らせる（`obs_source_update` の `defer_update_count`、obs-source.c:1104-1116）。テストが更新した直後に描画していたのが原因で、プラグインの不具合ではない。テストに約3フレーム分（100ms）の待ちを入れて解決。実際のOBSでも、プロパティの反映は次のフレームになる。
+3. 3回目: ログ上限の検査だけ FAIL（期待値を2行以下としていたが、仕様は8行 + 通知1行）。テストの閾値の誤りなので仕様どおりに直した。プラグインのコードは変えていない。
+4. 4回目: 全項目 PASS。
+
+## 5. CI、ライセンス、署名（やること4・5・8）
+
+- `.github/` はテンプレートのものをそのまま使う。スコープに合わせて **Ubuntu のビルドジョブを削除**し（build-project.yaml）、push.yaml のリリース対象からも ubuntu を外した。macOS（macos-15、Universal、.pkg）と Windows x64（windows-2022、ZIP）だけが残っている。YAML として読み込めることは `python3 yaml.safe_load` で確認した。**CI は実行していない**（repo が無いため）。
+- LICENSE: テンプレートの GPLv2 全文。依存の一覧と非互換ライセンスの確認結果は `LICENSES.md` にまとめた（Apache-2.0 は0件。リンク先は libobs と libc だけ）。
+- macOS の署名・公証の手順: `docs/macos-signing-notarization.md`（Developer ID Application / Installer、codesign、productsign、notarytool、stapler、spctl。CI の Secret 名の一覧も載せた）。実際の署名と証明書の操作はしていない。
+- Windows は未署名のクローズドβで配る前提であることを、README と手順書に書いた。
+
+## 6. 未確認・未達（できていないこと）
+
+| 項目 | 状態 |
+|---|---|
+| 受け入れ基準2: GitHub Actions で macOS / Windows のビルドが成功すること | **未達（次フェーズ）**。repo の作成と push が必要で、翔太さんの確認待ち。テンプレートの `_setup_obs_studio` が OBS 33.0.3 のソースで通るかどうかも未検証 |
+| 受け入れ基準4: macOS 実機の OBS 33 での認識・適用・変更・解除・終了と、実画面のスクリーンショット | **未達（次フェーズ）**。dev-01 は Linux で、OBS 本体（UI）もない。上のテストは libobs を直接使ったもので、OBS の実画面ではない |
+| Windows / macOS でのシェーダの変換（HLSL / Metal） | 未検証。effect は既存のフィルタと同じ構文の範囲で書いた（ループを使わず16タップを展開、if で早期 return）。Linux の GLSL 変換とコンパイルだけ実際に動かして確認した |
+| clang-format / gersemi の書式チェック | dev-01 に clang-format-19 / gersemi が無いので実行していない（CI の check-format でも未実行） |
+| 性能 | 実 GPU では測っていない（参考値は llvmpipe のものだけ） |
+
+## 7. 判断待ち
+
+1. GitHub repo（Private）の作成と push の可否、repo の名前（「OBS」を含まない名前）。これが受け入れ基準2の前提になる。
+2. macOS 実機での OBS 33 検証の時期と、使う Mac。
+3. 公開時の名称、author、bundleId（今は `com.example.privacy-mosaic-spike` と仮の author）。
+4. 公証の方式（テンプレートの Apple ID + アプリ用パスワード方式か、API キー方式か）と、CI に Secret を入れる時期。
+5. Windows の署名ルート（今は未署名のクローズドβ前提）。
+
+## 8. 再現の手順
+
+```sh
+cd /tank/userdata/obs-privacy-filter-spike
+export TMPDIR=/tank/userdata/codex-tmp
+build-aux/configure-libobs.sh && cmake --build ref/obs-studio-33.0.3/build_libobs --target libobs libobs-opengl -j3
+cmake --install ref/obs-studio-33.0.3/build_libobs --component Development   # frontend-api のエラーは無視してよい
+build-aux/local-linux-build.sh
+tests/run-render-test.sh
+```
+（`ref/` は git に含めない。テンプレートと OBS ソースの clone、ローカルの依存、ログが入っている: `ref/libobs-*.log`、`ref/plugin-build.log`、`ref/render-test.log`）

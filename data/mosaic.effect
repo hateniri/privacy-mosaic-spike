@@ -1,0 +1,82 @@
+// Privacy Mosaic Filter (spike) - rectangle mosaic shader
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// All work happens on the GPU. Pixels outside the rectangle are passed through
+// unchanged. Inside the rectangle the image is split into square cells of
+// `cell_size` pixels (anchored at the rectangle origin, clipped to the
+// rectangle) and every pixel of a cell gets the average of a 4x4 grid of
+// bilinear samples taken inside that cell.
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+uniform float2 tex_size;  // source width / height in pixels
+uniform float4 rect;      // x, y, width, height in source pixels (already clamped on the CPU side)
+uniform float  cell_size; // mosaic cell edge length in pixels (>= 1)
+
+sampler_state def_sampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertInOut {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertInOut VSDefault(VertInOut vert_in)
+{
+	VertInOut vert_out;
+	vert_out.pos = mul(float4(vert_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = vert_in.uv;
+	return vert_out;
+}
+
+float4 tap(float2 cell_min, float2 cell_ext, float fx, float fy)
+{
+	float2 p = cell_min + cell_ext * float2(fx, fy);
+	return image.Sample(def_sampler, p / tex_size);
+}
+
+float4 PSMosaic(VertInOut vert_in) : TARGET
+{
+	float2 px = vert_in.uv * tex_size;
+	float2 rmin = rect.xy;
+	float2 rmax = rect.xy + rect.zw;
+
+	if (px.x < rmin.x || px.y < rmin.y || px.x >= rmax.x || px.y >= rmax.y)
+		return image.Sample(def_sampler, vert_in.uv);
+
+	float2 cell_min = rmin + floor((px - rmin) / cell_size) * cell_size;
+	float2 cell_max = min(cell_min + float2(cell_size, cell_size), rmax);
+	float2 cell_ext = cell_max - cell_min;
+
+	float4 acc = tap(cell_min, cell_ext, 0.125, 0.125);
+	acc += tap(cell_min, cell_ext, 0.375, 0.125);
+	acc += tap(cell_min, cell_ext, 0.625, 0.125);
+	acc += tap(cell_min, cell_ext, 0.875, 0.125);
+	acc += tap(cell_min, cell_ext, 0.125, 0.375);
+	acc += tap(cell_min, cell_ext, 0.375, 0.375);
+	acc += tap(cell_min, cell_ext, 0.625, 0.375);
+	acc += tap(cell_min, cell_ext, 0.875, 0.375);
+	acc += tap(cell_min, cell_ext, 0.125, 0.625);
+	acc += tap(cell_min, cell_ext, 0.375, 0.625);
+	acc += tap(cell_min, cell_ext, 0.625, 0.625);
+	acc += tap(cell_min, cell_ext, 0.875, 0.625);
+	acc += tap(cell_min, cell_ext, 0.125, 0.875);
+	acc += tap(cell_min, cell_ext, 0.375, 0.875);
+	acc += tap(cell_min, cell_ext, 0.625, 0.875);
+	acc += tap(cell_min, cell_ext, 0.875, 0.875);
+
+	return acc * 0.0625;
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(vert_in);
+		pixel_shader  = PSMosaic(vert_in);
+	}
+}
