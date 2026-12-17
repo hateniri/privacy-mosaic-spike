@@ -167,3 +167,25 @@ tests/run-render-test.sh
 - load は 18.87 だったので、16を下回るまで待ってから実行した（15.93）
 - `build-aux/local-linux-build.sh`: 成功。警告0件（-Werror）。`privacy-mosaic-spike.so` は 56,920 バイト、sha256 `a7a11df5cf5d9e0c9de4dac7b8d5179e4517154726a8aa02b37441c6df864a93`
 - `tests/run-render-test.sh`: **RESULT: PASS（0 failures）**。`bnum_allocs` は 0、libobs のログは50行でエラー0行
+
+### 9-4. push後の CI（run 50010307301、commit 914bb23）— 最終結果: 全ジョブ成功
+
+| ジョブ | attempt | 結果 | 所要時間 |
+|---|---|---|---|
+| Check Formatting / clang-format | 1 | **success** | 1分0秒 |
+| Check Formatting / gersemi | 1 | **success** | 4秒 |
+| Check GitHub Event Data | 1 | **success** | 9秒 |
+| Build for Windows | 1 | **success** | 1分45秒 |
+| Build for macOS | 1 | cancelled（15分。runner が割り当てられなかった） | - |
+| Build for macOS | 2 | cancelled（15分。同じ理由） | - |
+| Build for macOS | 3 | **success**（Xcode 26.5 の clang でビルド、パッケージ、アップロードまで） | 2分44秒 |
+| Create Release | - | skipped（タグpushではないため。リリースは作っていない） | - |
+
+- macOS の attempt 1・2 の原因は、GitHub のアノテーション "The job was not acquired by Runner of type hosted even after multiple attempts" と "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times." だった。ビルドの失敗ではなく、ジョブにステップは0件。githubstatus.com の Actions は operational で、障害は報告されていなかった。コードと設定は変えず、`gh run rerun --failed` で再実行した（同じ失敗の3回目で止める指示の範囲内で、3回目に成功した）。
+- 成果物（`gh run download` で取得し、中身を確認した。保存先 `ref/ci-artifacts-50010307301/`）:
+  - `privacy-mosaic-spike-0.1.0-macos-universal-914bb232b` → `privacy-mosaic-spike-0.1.0-macos-universal.pkg`（16,590 バイト）。Payload は `Library/Application Support/obs-studio/plugins/privacy-mosaic-spike.plugin/Contents/{MacOS/privacy-mosaic-spike (139,088 B), Resources/mosaic.effect, Resources/locale/*.ini, Info.plist, _CodeSignature}`。Distribution は `enable_currentUserHome="true"`。Developer ID での署名と公証は**まだしていない**（Secret なし。次フェーズ）
+  - `privacy-mosaic-spike-0.1.0-windows-x64-914bb232b` → `privacy-mosaic-spike-0.1.0-windows-x64.zip`（101,891 バイト）。中身は `privacy-mosaic-spike/bin/64bit/privacy-mosaic-spike.dll`（18,432 B）、`.pdb`（520,192 B）、`data/mosaic.effect`、`data/locale/{en-US,ja-JP}.ini`。未署名
+- 受け入れ基準2（GitHub Actions で macOS と Windows x64 のビルドが成功し、インストールできる成果物が出ること）: **達成**（run 50010307301）。
+- 受け入れ基準4（macOS 実機の OBS 33 での検証）は未達のまま。次フェーズ。
+- 残っている注意点: actions/checkout@v4 など、Node.js 20 を対象にしたアクションの非推奨警告（テンプレート由来。今は Node 24 で強制実行されている）。macOS arm64 ランナーは混雑していて、待ち時間が長くなることがある。
+- この記録だけのコミットは `[skip ci]` 付きで push する（コードに変更がなく、混雑している macOS ランナーを無駄に使わないため）。
