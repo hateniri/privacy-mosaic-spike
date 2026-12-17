@@ -33,7 +33,7 @@
     },
     "platformConfig": {
         "macos": {
-            "bundleId": "com.example.privacy-mosaic-spike"
+            "bundleId": "jp.co.datavault.privacy-mosaic"
         }
     },
     "name": "privacy-mosaic-spike",
